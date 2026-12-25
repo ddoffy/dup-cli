@@ -75,9 +75,9 @@ async fn main() {
         }
     }
 
-    let total_time = total_time.elapsed().as_secs();
+    let total_time = total_time.elapsed();
 
-    println!("Total time: {}s", total_time);
+    println!("Total time: {:.2}s", total_time.as_secs_f64());
 
     let mut total_size = 0;
     // drain the channel to sum total file size
@@ -88,11 +88,19 @@ async fn main() {
     println!("Total size: {}", file_size_human_readable(total_size));
 
     // the average speed of the upload
-    let average_speed = total_size as f64 / total_time as f64;
     println!(
         "Average speed: {}/s",
-        file_size_human_readable(average_speed as u64)
+        file_size_human_readable(average_speed(total_size, total_time))
     );
+}
+
+/// Bytes per second, using the exact duration so that short uploads are correct.
+fn average_speed(total_size: u64, elapsed: std::time::Duration) -> u64 {
+    let seconds = elapsed.as_secs_f64();
+    if seconds == 0.0 {
+        return 0;
+    }
+    (total_size as f64 / seconds) as u64
 }
 
 fn handle_path(path: std::path::PathBuf, paths: &mut Vec<std::path::PathBuf>) {
@@ -125,9 +133,8 @@ async fn handle_upload_file(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let time = std::time::Instant::now();
     let mut uploader = Uploader::new(url);
-    let file_size = std::fs::metadata(&path)?.len();
-    tx.send(file_size).unwrap();
-    let file_size = file_size_human_readable(file_size);
+    let size_in_bytes = std::fs::metadata(&path)?.len();
+    let file_size = file_size_human_readable(size_in_bytes);
 
     println!("Starting upload of {} [{}]", path.display(), file_size);
 
@@ -150,6 +157,8 @@ async fn handle_upload_file(
 
     match uploader.upload_file(&path).await {
         Ok(res) => {
+            // Only finished uploads count towards the total size and speed
+            tx.send(size_in_bytes).unwrap();
             let download_link = match res.text().await {
                 Ok(text) => text,
                 Err(_) => "Error".to_string(),
@@ -180,9 +189,8 @@ async fn handle_upload_file_with_progress(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let time = std::time::Instant::now();
     let mut uploader = Uploader::new(url);
-    let file_size = std::fs::metadata(&path)?.len();
-    tx.send(file_size).unwrap();
-    let file_size = file_size_human_readable(file_size);
+    let size_in_bytes = std::fs::metadata(&path)?.len();
+    let file_size = file_size_human_readable(size_in_bytes);
 
     println!("Starting upload of {} [{}]", path.display(), file_size);
 
@@ -205,6 +213,8 @@ async fn handle_upload_file_with_progress(
 
     match uploader.upload_file_with_progress(&path).await {
         Ok(res) => {
+            // Only finished uploads count towards the total size and speed
+            tx.send(size_in_bytes).unwrap();
             let download_link = match res.text().await {
                 Ok(text) => text,
                 Err(_) => "Error".to_string(),
@@ -235,14 +245,14 @@ async fn handle_upload_file_with_chunk_size(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let time = std::time::Instant::now();
     let uploader = Uploader::new(url);
-    let file_size = std::fs::metadata(&path)?.len();
-    tx.send(file_size).unwrap();
-    let file_size = file_size_human_readable(file_size);
+    let size_in_bytes = std::fs::metadata(&path)?.len();
+    let file_size = file_size_human_readable(size_in_bytes);
 
     println!("Starting upload of {} [{}]", path.display(), file_size);
 
     match uploader.upload_file_with_chunk_size(&path, chunk_size).await {
         Ok(_) => {
+            tx.send(size_in_bytes).unwrap();
             // let download_link = match res.text().await {
             //     Ok(text) => text,
             //     Err(_) => "Error".to_string(),
@@ -279,5 +289,24 @@ fn handle_dir(path: std::path::PathBuf, paths: &mut Vec<std::path::PathBuf>) {
             }
         }
         Err(e) => eprintln!("Error: {}", e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn average_speed_uses_fractions_of_a_second() {
+        assert_eq!(average_speed(1000, Duration::from_millis(500)), 2000);
+        assert_eq!(average_speed(1900, Duration::from_millis(1900)), 1000);
+        assert_eq!(average_speed(3000, Duration::from_secs(3)), 1000);
+    }
+
+    #[test]
+    fn average_speed_without_data_or_time_is_zero() {
+        assert_eq!(average_speed(0, Duration::from_secs(1)), 0);
+        assert_eq!(average_speed(1000, Duration::ZERO), 0);
     }
 }
